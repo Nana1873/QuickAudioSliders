@@ -32,7 +32,10 @@ Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'QuickAudioSliders-LICEN
 
 $archive = Join-Path $dist "QuickAudioSliders-$version.zip"
 if (Test-Path $archive) { Remove-Item $archive -Force }
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $archive
+# Not Compress-Archive: Windows PowerShell 5.1 writes backslashes into the zip,
+# which some extractors on Linux turn into file names.
+& "$env:SystemRoot\System32\tar.exe" -a -c -f $archive -C $stage SKSE Interface QuickAudioSliders-LICENSE.txt
+if ($LASTEXITCODE -ne 0) { throw "tar failed ($LASTEXITCODE)" }
 Remove-Item $stage -Recurse -Force
 
 Write-Host "[package] OK: $archive"
