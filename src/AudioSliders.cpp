@@ -590,7 +590,7 @@ namespace
         if (g_pluginIniPath.empty()) {
             return a_default;
         }
-        return static_cast<int>(GetPrivateProfileIntA(a_section, a_key, a_default, g_pluginIniPath.c_str()));
+        return QAS::Ini::ReadInt(g_pluginIniPath, a_section, a_key, a_default);
     }
 
     // ---- self-documenting INI template ----
@@ -906,10 +906,8 @@ namespace
                 a_entry.labelPendingTranslation ? " (no translation found yet)" : "");
         }
         if (const auto key = PluginIniKey(a_entry); !key.empty() && !g_pluginIniPath.empty()) {
-            char buffer[128]{};
-            GetPrivateProfileStringA(kLabelsSection, key.c_str(), "", buffer, sizeof(buffer), g_pluginIniPath.c_str());
-            if (buffer[0] != '\0') {
-                a_entry.label = buffer;
+            if (auto label = QAS::Ini::Read(g_pluginIniPath, kLabelsSection, key); !label.empty()) {
+                a_entry.label = std::move(label);
                 a_entry.labelOverridden = true;
                 logs::info("Label override for {}: '{}'", key, a_entry.label);
             }
@@ -977,9 +975,7 @@ namespace
         if (a_path.empty() || a_key.empty()) {
             return {};
         }
-        char buffer[32]{};
-        GetPrivateProfileStringA(StoreSection(a_path), a_key.c_str(), "", buffer, sizeof(buffer), a_path.c_str());
-        return buffer;
+        return QAS::Ini::Read(a_path, StoreSection(a_path), a_key);
     }
 
     std::optional<float> ParseStoreVolume(const std::string& a_text, const std::string& a_key, const std::string& a_path)
@@ -1009,29 +1005,27 @@ namespace
         return ParseStoreVolume(ReadStoreString(g_pluginIniPath, a_key), a_key, g_pluginIniPath);
     }
 
-    // Writes one [Volumes] line and reads it back; false when the file did
-    // not take the value.
-    bool WriteStoreString(const std::string& a_path, const std::string& a_key, const std::string& a_text)
+    // Writes [Volumes] lines and reads them back from disk; false when the
+    // file did not take them.
+    bool WriteStore(const std::string& a_path, const std::vector<QAS::Ini::Change>& a_changes)
     {
-        if (a_path.empty() || a_key.empty()) {
+        if (a_path.empty()) {
             return false;
         }
-        const bool          written = WritePrivateProfileStringA(StoreSection(a_path), a_key.c_str(), a_text.c_str(), a_path.c_str()) != 0;
-        const unsigned long error = written ? 0UL : static_cast<unsigned long>(GetLastError());
-        if (written && ReadStoreString(a_path, a_key) == a_text) {
+        std::string error;
+        if (QAS::Ini::Write(a_path, StoreSection(a_path), a_changes, error)) {
             return true;
         }
-        logs::warn("[{}] {} = {} was not stored in '{}' ({})", StoreSection(a_path), a_key, a_text, a_path,
-            written ? "the value read back differs" : std::format("write failed, Windows error {}", error));
+        logs::warn("[{}] {} value(s), first {} = {}, not stored in '{}' ({})", StoreSection(a_path), a_changes.size(),
+            a_changes.front().key, a_changes.front().value, a_path, error);
         return false;
     }
 
-    bool WritePluginVolume(const std::string& a_key, float a_volume)
+    bool StoreValues(const std::vector<QAS::Ini::Change>& a_changes)
     {
-        if (a_key.empty()) {
-            return false;
+        if (a_changes.empty()) {
+            return true;
         }
-        const auto text = std::format("{:.4f}", a_volume);
         if (!g_pluginIniPath.empty()) {
             std::error_code ec;
             if (!std::filesystem::exists(std::filesystem::path(g_pluginIniPath), ec)) {
@@ -1039,11 +1033,14 @@ namespace
                 // commented template so the key lands in a self-documenting file.
                 EnsurePluginIni();
             }
-            if (WriteStoreString(g_pluginIniPath, a_key, text)) {
+            if (WriteStore(g_pluginIniPath, a_changes)) {
                 if (g_fallbackActive) {
-                    // The plugin INI holds the newest value again.
-                    WritePrivateProfileStringA(StoreSection(g_fallbackIniPath), a_key.c_str(), nullptr,
-                        g_fallbackIniPath.c_str());
+                    // The plugin INI holds the newest values again.
+                    auto removals = a_changes;
+                    for (auto& change : removals) {
+                        change.remove = true;
+                    }
+                    WriteStore(g_fallbackIniPath, removals);
                 }
                 return true;
             }
@@ -1051,41 +1048,68 @@ namespace
         if (g_fallbackIniPath.empty()) {
             return false;
         }
+        auto changes = a_changes;
         if (!g_fallbackWarned) {
             g_fallbackWarned = true;
             logs::warn("The plugin INI '{}' does not accept values; storing them in '{}' [{}] instead", g_pluginIniPath,
                 g_fallbackIniPath, StoreSection(g_fallbackIniPath));
             // For whoever reads the file: which installation the section is for.
-            WritePrivateProfileStringA(StoreSection(g_fallbackIniPath), kFallbackOwnerKey, g_storeIdentity.c_str(),
-                g_fallbackIniPath.c_str());
+            changes.insert(changes.begin(), QAS::Ini::Change{ kFallbackOwnerKey, g_storeIdentity });
         }
-        if (WriteStoreString(g_fallbackIniPath, a_key, text)) {
+        if (WriteStore(g_fallbackIniPath, changes)) {
             g_fallbackActive = true;
             return true;
         }
         return false;
     }
 
-    // Number of "key=value" lines in [Volumes] of a store file, for the
-    // startup log.
+    // Game thread only. Between Begin and End, WritePluginVolume() only
+    // collects: "Reset All" moves every slider and would otherwise rewrite
+    // the file once per slider.
+    int                           g_storeBatch{ 0 };
+    std::vector<QAS::Ini::Change> g_storeQueue;
+
+    void BeginStoreBatch()
+    {
+        ++g_storeBatch;
+    }
+
+    void EndStoreBatch()
+    {
+        if (--g_storeBatch > 0 || g_storeQueue.empty()) {
+            return;
+        }
+        const auto queue = std::exchange(g_storeQueue, {});
+        const bool ok = StoreValues(queue);
+        logs::info("Stored {} value(s) in one write ({})", queue.size(), ok ? "ok" : "FAILED");
+    }
+
+    const char* StoreResult(bool a_ok)
+    {
+        return g_storeBatch > 0 ? "queued" : a_ok ? "ok" : "FAILED";
+    }
+
+    bool WritePluginVolume(const std::string& a_key, float a_volume)
+    {
+        if (a_key.empty()) {
+            return false;
+        }
+        QAS::Ini::Change change{ a_key, std::format("{:.4f}", a_volume) };
+        if (g_storeBatch > 0) {
+            // One entry per key, the newest value: the read-back compares each.
+            std::erase_if(g_storeQueue, [&](const QAS::Ini::Change& a_queued) { return a_queued.key == a_key; });
+            g_storeQueue.push_back(std::move(change));
+            return true;
+        }
+        return StoreValues({ std::move(change) });
+    }
+
+    // Number of values in [Volumes] of a store file, for the startup log.
     std::size_t CountStoreValues(const std::string& a_path)
     {
-        if (a_path.empty()) {
-            return 0;
-        }
-        std::vector<char> buffer(32767, '\0');
-        const auto        length = GetPrivateProfileSectionA(StoreSection(a_path), buffer.data(),
-            static_cast<unsigned long>(buffer.size()), a_path.c_str());
-        std::size_t count = 0;
-        for (std::size_t i = 0; i < length;) {
-            const std::string_view line{ buffer.data() + i };
-            if (line.empty()) {
-                break;
-            }
-            count += line.starts_with(kFallbackOwnerKey) ? 0 : 1;
-            i += line.size() + 1;
-        }
-        return count;
+        const auto keys = QAS::Ini::Keys(a_path, StoreSection(a_path));
+        return static_cast<std::size_t>(
+            std::count_if(keys.begin(), keys.end(), [](const std::string& a_key) { return a_key != kFallbackOwnerKey; }));
     }
 
     // The engine registers uID0..uID7 as settings and leaves unused slots at
@@ -1272,9 +1296,8 @@ namespace
         if (g_pluginIniPath.empty()) {
             return result;
         }
-        char buffer[2048]{};
-        GetPrivateProfileStringA(kModCategoriesSection, "Exclude", "", buffer, sizeof(buffer), g_pluginIniPath.c_str());
-        std::string_view text{ buffer };
+        const auto       value = QAS::Ini::Read(g_pluginIniPath, kModCategoriesSection, "Exclude");
+        std::string_view text{ value };
         while (!text.empty()) {
             const auto comma = text.find(',');
             const auto item = Trim(std::string(text.substr(0, comma)));
@@ -2328,12 +2351,12 @@ namespace QAS::Audio
         if (auto* tasks = SKSE::GetTaskInterface()) {
             tasks->AddTask([multiplier]() {
                 const auto ok = WritePluginVolume(kGlobalKey, multiplier);
-                logs::info("Persisted [{}] {} = {:.4f} ({})", kVolumesSection, kGlobalKey, multiplier,
-                    ok ? "ok" : "FAILED");
+                logs::info("Persisted [{}] {} = {:.4f} ({})", kVolumesSection, kGlobalKey, multiplier, StoreResult(ok));
                 // A root that is also a menu slider carries baseline x global
                 // in volumeMult, and other plugins (Engine Fixes) save that
                 // scaled value. Store the baseline, so the next start puts it
                 // back before the multiplier is applied again.
+                BeginStoreBatch();
                 for (auto& entryPtr : g_entries) {
                     auto& entry = *entryPtr;
                     if (entry.synthetic || !FindRoot(entry.category)) {
@@ -2345,6 +2368,7 @@ namespace QAS::Audio
                         entry.savedVolume = baseline;
                     }
                 }
+                EndStoreBatch();
             });
         }
     }
@@ -2480,13 +2504,19 @@ namespace QAS::Audio
         // Global first: releasing the roots to their baseline must run before
         // the category resets, otherwise a root that is also a menu category
         // (_SPPF_SFX, WordWalls) would be overwritten with its old baseline.
+        if (auto* tasks = SKSE::GetTaskInterface()) {
+            tasks->AddTask([]() { BeginStoreBatch(); });
+        }
         SetGlobal(1.0F);
         PersistGlobal();
         for (std::size_t index = 0; index < g_entries.size(); ++index) {
             ResetEntry(index);
         }
         if (auto* tasks = SKSE::GetTaskInterface()) {
-            tasks->AddTask([]() { RestoreVanillaMaster("reset all"); });
+            tasks->AddTask([]() {
+                RestoreVanillaMaster("reset all");
+                EndStoreBatch();
+            });
         }
     }
 
@@ -2505,7 +2535,7 @@ namespace QAS::Audio
                 // start applies.
                 if (const auto key = PluginIniKey(entry); !key.empty()) {
                     const auto ok = WritePluginVolume(key, volume);
-                    logs::info("Persisted [{}] {} = {:.4f} ({})", kVolumesSection, key, volume, ok ? "ok" : "FAILED");
+                    logs::info("Persisted [{}] {} = {:.4f} ({})", kVolumesSection, key, volume, StoreResult(ok));
                 }
                 entry.savedVolume = volume;
                 if (!HasEngineSlot(entry)) {

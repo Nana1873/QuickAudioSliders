@@ -91,6 +91,9 @@ written any more, because the engine ignores them.
 
 ## Plugin-owned persistence (follow-up 2026-10-19)
 
+(Since 2026-12-03 the file goes through SimpleIni, not the Win32 profile API;
+see "Plugin INI without the Win32 profile API" below.)
+
 `Data/SKSE/Plugins/QuickAudioSliders.ini`, written with the Win32 profile API
 (no extra vcpkg package), resolved to an absolute path from the game CWD
 because `WritePrivateProfileString` looks in the Windows directory for a bare
@@ -714,6 +717,39 @@ in the Vanilla menu since; change in the Vanilla menu then restart; with and
 without Engine Fixes (stale `EngineFixes_SNCT.ini`); plugin INI read-only;
 global multiplier with a root menu category (SkyParkour, Word Walls); Vanilla
 master at 50% across a restart; Reset All.
+
+## Plugin INI without the Win32 profile API (2026-12-03)
+
+Nexus report against 1.1.1: the global slider is back at 100% after a restart,
+although the log says `Persisted ... (ok)`. Reproduced in the lab (1.6.1170,
+MO2) with PrivateProfileRedirector 0.6.3rc1 and its default settings. It hooks
+`Get/WritePrivateProfile*`, keeps changes in memory and writes a file after 64
+changes, on a game save or at process detach. At detach the virtual file
+system seems to be gone: its log says `Can't open file to write` / `Failed to
+save file`, and the value is lost. Our read-back went through the same hooks,
+so it saw the cached value, and the fallback file never came into play.
+Whether the reporter uses PrivateProfileRedirector is not confirmed.
+
+`src/PluginIni.cpp` now does all access to the plugin INI and the fallback
+file with SimpleIni, i.e. plain file access:
+
+- `Write` parses the file from disk, applies all changes, writes once and
+  compares against a fresh parse from disk. A file that cannot be read is
+  never replaced.
+- Reads use a parse cache that is checked against modification time and size.
+- Reset All and the baselines in `PersistGlobal` are collected into one write
+  (`Stored N value(s) in one write (ok)`); the single lines say `(queued)`.
+- Two SimpleIni gaps are worked around: keys that start with `#` would be
+  comments, and comments after the last entry would be dropped. Blank lines
+  may move on the first write; comments and values stay.
+- The game's own `SkyrimPrefs.ini` still goes through the profile API on
+  purpose, so that a redirector's cache and the file do not diverge.
+
+Lab results with the redirector at its defaults: global slider dragged to 36%,
+in the file at once, still 36% after quit and restart; master value kept after
+a killed process; Reset All stored 11 values in one write (8 ms). Not tested
+in game: the fallback file with the new code, PrivateProfileRedirector 0.6.2,
+quitting through the game menu (all runs ended with `qqq` or a kill).
 
 ## Automatic weather sliders, second attempt (1.1.0, 2026-11-24)
 

@@ -253,8 +253,8 @@ namespace
         if (ec || !std::filesystem::exists(path, ec)) {
             return QAS::Ini::kModCategoriesEnabledDefault;  // no INI yet
         }
-        return GetPrivateProfileIntA(QAS::Ini::kModCategoriesSection, QAS::Ini::kModCategoriesEnabledKey,
-                   QAS::Ini::kModCategoriesEnabledDefault ? 1 : 0, path.string().c_str()) != 0;
+        return QAS::Ini::ReadInt(path.string(), QAS::Ini::kModCategoriesSection, QAS::Ini::kModCategoriesEnabledKey,
+                   QAS::Ini::kModCategoriesEnabledDefault ? 1 : 0) != 0;
     }
 }
 

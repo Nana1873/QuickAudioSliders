@@ -27,8 +27,10 @@ file name are not listed). No more Escape → Settings → Audio.
   and re-applied on every start, after the engine and other plugins (Engine
   Fixes' `EngineFixes_SNCT.ini`) restored theirs. Load-order changes do not
   affect the key. Under MO2 the file is created in `overwrite/SKSE/Plugins/`.
-- Each write is read back. If the plugin INI does not take a value (read-only
-  file, virtual file system), it goes to
+- The file is read and written directly (SimpleIni), not through the Windows
+  INI functions, which other plugins (PrivateProfileRedirector) redirect into
+  memory. Each write is read back from disk. If the plugin INI does not take
+  a value (read-only file, virtual file system), it goes to
   `Documents/My Games/Skyrim Special Edition/SKSE/QuickAudioSliders.ini`
   instead, and the log says so. That file is shared by all modlists of the
   Windows user, so each installation has its own section there
@@ -141,5 +143,6 @@ built DLL (`SKSE/Plugins/`, no `.pdb`) and the translation files
 GPL-3.0 (see `LICENSE`). Third-party: CommonLibSSE-NG is GPL-3.0-or-later
 with modding exceptions (see its `COPYING.txt` and `EXCEPTIONS.md`; originally
 MIT); the SKSE Menu Framework consumer header by Thiago Kaique / QTR-Modding
-is MIT; the in-game UI is drawn by SKSE Menu Framework, which embeds Dear
-ImGui (MIT). Release downloads are published only on Nexus Mods.
+is MIT; SimpleIni by Brodie Thiesfield is MIT; the in-game UI is drawn by SKSE
+Menu Framework, which embeds Dear ImGui (MIT). Release downloads are published
+only on Nexus Mods.

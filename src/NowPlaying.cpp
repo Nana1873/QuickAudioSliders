@@ -138,7 +138,7 @@ namespace QAS::NowPlaying
         if (ec || !std::filesystem::exists(path, ec)) {
             return true;  // no INI yet
         }
-        return GetPrivateProfileIntA("NowPlaying", "Enabled", 1, path.string().c_str()) != 0;
+        return QAS::Ini::ReadInt(path.string(), "NowPlaying", "Enabled", 1) != 0;
     }
 
     void InstallNameCapture()

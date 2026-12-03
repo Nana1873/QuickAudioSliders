@@ -17,6 +17,7 @@ add_commonlibsse_plugin(${PROJECT_NAME}
         src/AudioSliders.cpp
         src/MenuIntegration.cpp
         src/NowPlaying.cpp
+        src/PluginIni.cpp
         src/Translation.cpp
 )
 
@@ -26,3 +27,7 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(${PROJECT_NAME} PRIVATE src)
 target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE external/skse-menu-framework)
 target_precompile_headers(${PROJECT_NAME} PRIVATE src/PCH.h)
+
+find_path(SIMPLEINI_INCLUDE_DIRS "SimpleIni.h" REQUIRED)
+target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE ${SIMPLEINI_INCLUDE_DIRS})
+set_source_files_properties(src/PluginIni.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
